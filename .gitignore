@@ -10,3 +10,7 @@ logs
 # Editor / agent tooling
 .vscode
 .claude
+
+# SONIC checkpoint weights (download via third_party/sonic_ckpt/download_checkpoint.py)
+third_party/sonic_ckpt/sonic_release/*.pt
+third_party/sonic_ckpt/_dl_lastpt.log

@@ -20,6 +20,22 @@ dependencies = [
   "yourdfpy>=0.0.60",
 ]
 
+[project.optional-dependencies]
+# SONIC WBC teacher (Option A). The gear_sonic source is vendored as a git
+# submodule at third_party/GR00T-WholeBodyControl (sparse-checkout: code only,
+# LFS blobs skipped); the SonicTeacherActor adds it to sys.path. These are the
+# light deps its inference path needs beyond what mjlab already pulls
+# (tensordict / wandb / torchvision are already present). isaaclab / trl /
+# accelerate are NOT required for inference. The last.pt weights are fetched
+# separately from HF (nvidia/GEAR-SONIC) — see third_party/.../download_from_hf.py.
+sonic = [
+  "omegaconf",                 # actor/backbone read OmegaConf env_config/algo_config
+  "loguru",                    # universal_token_modules logging
+  "vector-quantize-pytorch",   # FSQ quantizer in the SONIC backbone
+  "einops",                    # transitive (vector_quantize_pytorch)
+  "huggingface_hub",           # third_party/sonic_ckpt/download_checkpoint.py
+]
+
 [project.entry-points."mjlab.tasks"]
 wbc_mjlab = "wbc_mjlab"
 
