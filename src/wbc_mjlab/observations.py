@@ -729,8 +729,87 @@ def privileged_future_sequence(
   )
 
 
+# --------------------------------------------------------------------------- #
+# SONIC distillation-teacher observations.
+#
+# Two groups feed the frozen SONIC teacher (see rl/sonic_teacher.py):
+#   - "sonic_actor_obs": per-frame proprio (B, 93); used with history_length=10,
+#     flatten_history_dim=False -> (B, 10, 93). The teacher reorders to the
+#     by-component 930 the SONIC decoder expects.
+#   - "sonic_tokenizer": future motion command (B, 640) = 10 future frames.
+# All joint quantities are remapped MuJoCo->IsaacLab inside the helpers. Validated
+# against the deploy ONNX in closed-loop sim2sim (see /tmp/sonic_helper_test.py).
+# --------------------------------------------------------------------------- #
+from wbc_mjlab.rl import sonic_teacher as _sonic_teacher  # noqa: E402
+
+SONIC_NUM_FUTURE = 10
+SONIC_FUTURE_DT = 0.1  # seconds between sampled future frames (SONIC step5 @ 50 Hz)
+SONIC_PROPRIO_HISTORY = 10  # proprio frames the SONIC decoder consumes
+_sonic_consts_cache: dict[int, dict[str, torch.Tensor]] = {}
 
 
+def _sonic_consts(env: ManagerBasedRlEnv, command_name: str) -> dict[str, torch.Tensor]:
+  """Cache the SONIC DOF-remap / default / scale tensors (built from the robot's
+  actual joint order, asserted to be the canonical MuJoCo order)."""
+  key = id(env)
+  cached = _sonic_consts_cache.get(key)
+  if cached is None:
+    robot = _get_robot(env, command_name)
+    remap = _sonic_teacher.build_dof_remap(list(robot.joint_names))
+    cached = {
+      # muj->isaac gather: v_isaac = v_muj[isaac_to_mujoco] (see sonic_teacher note).
+      "muj_to_isaac": remap["isaac_to_mujoco"].to(env.device),
+      "sonic_default_isaac": remap["sonic_default_isaac"].to(env.device),
+      "sonic_scale_isaac": remap["sonic_scale_isaac"].to(env.device),
+    }
+    _sonic_consts_cache[key] = cached
+  return cached
+
+
+def sonic_actor_observation(
+  env: ManagerBasedRlEnv,
+  command_name: str = "motion",
+) -> torch.Tensor:
+  """One SONIC proprio frame (B, 93). Use with history_length=10, flatten=False."""
+  robot = _get_robot(env, command_name)
+  c = _sonic_consts(env, command_name)
+  d = robot.data
+  return _sonic_teacher.sonic_proprio_frame(
+    d.root_link_ang_vel_b,
+    d.joint_pos,
+    d.joint_vel,
+    d.joint_pos_target,
+    d.projected_gravity_b,
+    muj_to_isaac=c["muj_to_isaac"],
+    sonic_default_isaac=c["sonic_default_isaac"],
+    sonic_scale_isaac=c["sonic_scale_isaac"],
+  )
+
+
+def sonic_tokenizer_observation(
+  env: ManagerBasedRlEnv,
+  command_name: str = "motion",
+  num_future: int = SONIC_NUM_FUTURE,
+  future_dt: float = SONIC_FUTURE_DT,
+) -> torch.Tensor:
+  """SONIC encoder command tokens (B, 640) from the tracked motion's future frames."""
+  command = get_motion_command(env, command_name)
+  c = _sonic_consts(env, command_name)
+  num_envs = env.num_envs
+  offsets = torch.arange(num_future, device=command.device, dtype=torch.float32) * future_dt
+  motion_ids = command.motion_ids[:, None].expand(-1, num_future).reshape(-1)
+  motion_times = (command.motion_times[:, None] + offsets[None, :]).reshape(-1)
+  frame = command.motion_lib.get_frame(motion_ids, motion_times)
+  motion_jpos = frame.joint_pos.reshape(num_envs, num_future, -1)
+  motion_jvel = frame.joint_vel.reshape(num_envs, num_future, -1)
+  ref_root_quat = frame.body_quat_w.reshape(num_envs, num_future, -1, 4)[:, :, 0]
+  return _sonic_teacher.sonic_command_tokens(
+    motion_jpos,
+    motion_jvel,
+    ref_root_quat,
+    command.robot.data.root_link_quat_w,
+    muj_to_isaac=c["muj_to_isaac"],
+  )
 
 
 def critic_dr_dim() -> int:

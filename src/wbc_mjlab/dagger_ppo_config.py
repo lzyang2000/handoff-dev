@@ -139,6 +139,34 @@ class WbcDaggerRunnerCfg(RslRlOnPolicyRunnerCfg):
   # ``slots`` explicitly (auto-synthesis is then a no-op).
   slots: list[WbcTeacherSlotCfg] = field(default_factory=list)
   eval_student: bool = False
+  # SONIC whole-body-control distillation teacher (frozen, self-loading from the
+  # vendored GR00T submodule — no HANDOFF checkpoint). Off by default; enable to
+  # add a full 29-dof KL slot fed by the "sonic_actor_obs"/"sonic_tokenizer"
+  # observation groups (see config._sonic_teacher_obs_groups).
+  sonic_teacher_enabled: bool = False
+  sonic_teacher_kl_coef: float = 0.1
+  sonic_teacher_kl_coef_min: float = 0.05
+  sonic_teacher_ckpt_dir: str | None = None
+
+  def _sonic_slot(self) -> WbcTeacherSlotCfg | None:
+    if not self.sonic_teacher_enabled:
+      return None
+    actor_cfg: dict[str, Any] = {
+      "class_name": "wbc_mjlab.rl.sonic_teacher:SonicTeacherActor",
+      "self_loading": True,
+    }
+    if self.sonic_teacher_ckpt_dir:
+      actor_cfg["ckpt_dir"] = self.sonic_teacher_ckpt_dir
+    return WbcTeacherSlotCfg(
+      name="sonic_wbc",
+      dim_slice=(0, 29),
+      kl_coef_init=float(self.sonic_teacher_kl_coef),
+      kl_coef_min=float(self.sonic_teacher_kl_coef_min),
+      actor_cfg=actor_cfg,
+      obs_groups={"actor": ("sonic_actor_obs", "sonic_tokenizer")},
+      obs_set="actor",
+      output_dim=29,
+    )
 
   def resolve_slots(self) -> list[WbcTeacherSlotCfg]:
     """Return ``slots`` if non-empty, else synthesize from legacy fields.
@@ -153,7 +181,10 @@ class WbcDaggerRunnerCfg(RslRlOnPolicyRunnerCfg):
     Once invoked, ``self.slots`` is mutated to the synthesized list so that
     subsequent reads (e.g. by the algorithm cfg dump) see a consistent value.
     """
+    sonic_slot = self._sonic_slot()
     if self.slots:
+      if sonic_slot is not None and not any(s.name == sonic_slot.name for s in self.slots):
+        self.slots.append(sonic_slot)
       return self.slots
 
     alg = self.algorithm
@@ -246,6 +277,9 @@ class WbcDaggerRunnerCfg(RslRlOnPolicyRunnerCfg):
           output_dim=alg.amp_num_actions,
         )
       )
+
+    if sonic_slot is not None:
+      synthesized.append(sonic_slot)
 
     self.slots = synthesized
     return self.slots

@@ -544,6 +544,36 @@ def _priv_future_obs_group() -> ObservationGroupCfg:
   )
 
 
+def _sonic_teacher_obs_groups() -> dict[str, ObservationGroupCfg]:
+  """The two observation groups consumed by the SONIC distillation teacher
+  (rl/sonic_teacher.SonicTeacherActor). Harmless to include even when no slot
+  references them — the manager only computes groups that are read."""
+  return {
+    "sonic_actor_obs": ObservationGroupCfg(
+      terms={
+        "sonic_actor_obs": ObservationTermCfg(
+          func=wbc_obs.sonic_actor_observation,
+          params={"command_name": "motion"},
+        )
+      },
+      concatenate_terms=True,
+      enable_corruption=False,
+      history_length=wbc_obs.SONIC_PROPRIO_HISTORY,  # (B, 10, 93); teacher reorders to 930
+      flatten_history_dim=False,
+    ),
+    "sonic_tokenizer": ObservationGroupCfg(
+      terms={
+        "sonic_tokenizer": ObservationTermCfg(
+          func=wbc_obs.sonic_tokenizer_observation,
+          params={"command_name": "motion"},
+        )
+      },
+      concatenate_terms=True,
+      enable_corruption=False,
+    ),
+  }
+
+
 def _make_wbc_critic_extras_terms() -> dict[str, ObservationTermCfg]:
   return {
     "base_lin_vel": ObservationTermCfg(func=env_mdp.base_lin_vel),
@@ -895,6 +925,9 @@ def unitree_g1_hand_dual_teacher_flat_env_cfg(
       concatenate_terms=True,
       enable_corruption=False,
     ),
+    # SONIC whole-body-control distillation teacher (consumed by the "sonic_wbc"
+    # slot when enabled in the runner cfg; inert otherwise).
+    **_sonic_teacher_obs_groups(),
   }
   cfg.rewards = _hand_dual_teacher_task_cfg_nonbaseline()
   _set_wbc_default_num_envs(cfg, play=play)

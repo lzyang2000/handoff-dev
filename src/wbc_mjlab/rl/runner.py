@@ -504,6 +504,61 @@ class DaggerOnPolicyRunner(MjlabOnPolicyRunner):
 
     return slot_cfgs
 
+  def _build_self_loading_actor(
+    self,
+    teacher_label: str,
+    actor_cfg: dict,
+    obs_groups: dict[str, list[str]],
+    obs_set: str,
+    output_dim: int,
+    obs_example: TensorDict | torch.Tensor | None,
+  ) -> nn.Module:
+    """Construct a teacher that loads its own weights (no HANDOFF checkpoint).
+
+    Injects the env action term's joint names + per-joint default/scale so the
+    teacher can map its action distribution into the student's action space
+    (kept only if the actor's __init__ accepts those kwargs)."""
+    import inspect
+
+    actor_cfg_local = copy.deepcopy(actor_cfg)
+    actor_cfg_local.pop("self_loading", None)
+    class_name = actor_cfg_local.pop("class_name")
+    actor_class = cast(type[nn.Module], resolve_callable(class_name))
+
+    try:
+      action_term = self.env.unwrapped.action_manager.get_term("joint_pos")
+      n = self.env.num_actions
+      scale, offset = action_term.scale, action_term.offset
+      if not isinstance(scale, torch.Tensor):
+        scale = torch.full((1, n), float(scale), device=self.device)
+      if not isinstance(offset, torch.Tensor):
+        offset = torch.full((1, n), float(offset), device=self.device)
+      robot = self.env.unwrapped.scene["robot"]
+      actor_cfg_local.setdefault("handoff_joint_names", list(robot.joint_names))
+      actor_cfg_local.setdefault("handoff_default", offset[0].detach().cpu().tolist())
+      actor_cfg_local.setdefault("handoff_scale", scale[0].detach().cpu().tolist())
+      actor_cfg_local.setdefault("device", str(self.device))
+    except Exception as e:  # noqa: BLE001 — fall back to whatever actor_cfg provided
+      print(
+        f"[DaggerOnPolicyRunner] {teacher_label}: could not inject action mapping "
+        f"({e}); using actor_cfg as provided."
+      )
+
+    sig = inspect.signature(actor_class.__init__)
+    if all(p.kind is not inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+      accepted = {p.name for p in sig.parameters.values()}
+      actor_cfg_local = {k: v for k, v in actor_cfg_local.items() if k in accepted}
+
+    ex = (
+      obs_example.to(self.device)
+      if obs_example is not None
+      else self.env.get_observations().to(self.device)
+    )
+    model = actor_class(ex, obs_groups, obs_set, output_dim, **actor_cfg_local).to(self.device)
+    model.eval()
+    print(f"[DaggerOnPolicyRunner] {teacher_label}: built self-loading actor {class_name}.")
+    return model
+
   def _build_teacher_slot(
     self,
     s_cfg: dict,
@@ -951,6 +1006,12 @@ class DaggerOnPolicyRunner(MjlabOnPolicyRunner):
     output_dim: int,
     obs_example: TensorDict | torch.Tensor | None = None,
   ) -> nn.Module | None:
+    # Self-loading teachers (e.g. SonicTeacherActor) construct AND load their own
+    # weights internally and have no HANDOFF checkpoint. Build fresh and return.
+    if actor_cfg and actor_cfg.get("class_name") and actor_cfg.get("self_loading"):
+      return self._build_self_loading_actor(
+        teacher_label, actor_cfg, obs_groups, obs_set, output_dim, obs_example
+      )
     if experiment_name in (None, "", "None", "dummy"):
       print(f"[DaggerOnPolicyRunner] {teacher_label} teacher disabled.")
       return None
