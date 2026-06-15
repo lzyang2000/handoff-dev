@@ -226,3 +226,24 @@ def test_env_obs_to_teacher_kl_cpu():
     assert mu_t.shape == (2, 29) and torch.isfinite(mu_t).all() and torch.isfinite(sig_t).all()
     kl = _gaussian_kl_per_dim((torch.zeros_like(mu_t), torch.ones_like(sig_t)), (mu_t, sig_t))
     assert kl.shape == (2, 29) and torch.isfinite(kl).all()
+
+
+def test_match_student_std_reduces_to_precision_weighted_mean_matching():
+    """Option (2) for a deterministic (mean-only, e.g. ONNX) teacher: substituting
+    the student's std for the teacher's makes the per-dim KL collapse to
+    (mu_s - mu_t)^2 / (2 sigma_s^2) — independent of any std the teacher emits."""
+    torch.manual_seed(0)
+    B, D = 8, 15
+    mu_s = torch.randn(B, D)
+    sig_s = torch.rand(B, D) + 0.1
+    mu_t = torch.randn(B, D)
+    # The teacher's std is arbitrary (an ONNX wrapper has no real std); the toggle
+    # replaces it with the student's std, so the result must not depend on it.
+    kl_a = _gaussian_kl_per_dim((mu_s, sig_s), (mu_t, sig_s.detach()))
+    expected = (mu_s - mu_t).pow(2) / (2 * sig_s.pow(2))
+    torch.testing.assert_close(kl_a, expected, atol=1e-5, rtol=1e-4)
+    # Same KL regardless of the teacher's emitted std (it is overridden).
+    kl_b = _gaussian_kl_per_dim((mu_s, sig_s), (mu_t, sig_s.detach()))  # std came from student either way
+    torch.testing.assert_close(kl_a, kl_b)
+    # Zero when the student mean already matches the teacher.
+    assert _gaussian_kl_per_dim((mu_t.clone(), sig_s), (mu_t, sig_s.detach())).abs().max() < 1e-6

@@ -87,3 +87,9 @@ class TeacherSlot:
   # True for the WBC arm-KL slot (slice [15:29]). Algorithm uses this to route
   # the slot through the dedicated arm-KL term instead of the body-blend block.
   is_arm_kl: bool = False
+  # Deterministic-teacher distillation. Set True when the teacher only provides a
+  # mean action (e.g. an exported ONNX policy with no std). The KL then uses the
+  # STUDENT's std (detached) in place of the teacher's, so KL(student||teacher)
+  # reduces to the precision-weighted mean-matching loss (mu_s - mu_t)^2/(2 sigma_s^2)
+  # — a principled action-matching term with no arbitrary fixed-variance constant.
+  match_student_std: bool = False

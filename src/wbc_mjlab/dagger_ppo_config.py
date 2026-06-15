@@ -82,6 +82,9 @@ class WbcTeacherSlotCfg:
   output_dim: int = 0
   is_arm_kl: bool = False
   body_blend_role: str | None = None
+  # Deterministic (mean-only, e.g. ONNX) teacher: KL uses the student's std in
+  # place of the teacher's — see TeacherSlot.match_student_std.
+  match_student_std: bool = False
   experiment_name: str | None = None
   proj_name: str | None = None
   checkpoint: str | int | None = None
@@ -116,6 +119,10 @@ class WbcDaggerRunnerCfg(RslRlOnPolicyRunnerCfg):
   loco_teacher_actor: dict[str, Any] | None = None
   loco_teacher_obs_groups: dict[str, tuple[str, ...]] | None = None
   loco_teacher_obs_set: str | None = None
+  # Set True when the loco teacher is deterministic (mean-only, e.g. an exported
+  # ONNX walker with no std): the loco KL then uses the student's std. See
+  # TeacherSlot.match_student_std.
+  loco_teacher_match_student_std: bool = False
   amp_teacher_experiment_name: str | None = None
   amp_teacher_proj_name: str | None = None
   amp_teacher_checkpoint: str | int | None = None
@@ -241,6 +248,7 @@ class WbcDaggerRunnerCfg(RslRlOnPolicyRunnerCfg):
           kl_coef_min=alg.dagger_coef_min,
           body_blend_role="flat_specialist",
           blend_obs_group=self.blend_obs_group,
+          match_student_std=self.loco_teacher_match_student_std,
           experiment_name=self.loco_teacher_experiment_name,
           proj_name=self.loco_teacher_proj_name,
           checkpoint=self.loco_teacher_checkpoint,

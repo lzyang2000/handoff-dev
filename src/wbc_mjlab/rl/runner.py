@@ -704,6 +704,7 @@ class DaggerOnPolicyRunner(MjlabOnPolicyRunner):
       blend_obs_group=s_cfg.get("blend_obs_group"),
       body_blend_role=body_blend_role,
       is_arm_kl=is_arm_kl,
+      match_student_std=bool(s_cfg.get("match_student_std", False)),
     )
 
   def save(self, path: str, infos=None) -> None:

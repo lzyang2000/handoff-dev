@@ -330,9 +330,15 @@ class DaggerPPO(PPO):
             scaled_std[:, 14] = scaled_std[:, 14] * self.loco_teacher_action_std_rescale
             loco_params = (loco_params[0], scaled_std)
         n = min(body_end, loco_params[0].shape[-1])
+        loco_t_std = loco_params[1][:, :n]
+        if getattr(loco_slot, "match_student_std", False):
+          # Deterministic loco teacher (mean-only, e.g. ONNX walker): substitute
+          # the student's std so KL collapses to the precision-weighted
+          # mean-matching term (mu_s - mu_t)^2 / (2 sigma_s^2).
+          loco_t_std = distribution_params[1][:, :n].detach()
         kl_loco = _gaussian_kl_per_dim(
           (distribution_params[0][:, :n], distribution_params[1][:, :n]),
-          (loco_params[0][:, :n], loco_params[1][:, :n]),
+          (loco_params[0][:, :n], loco_t_std),
         )
         # Pad to body_end with zeros if loco outputs fewer dims.
         if n < body_end:
@@ -441,7 +447,12 @@ class DaggerPPO(PPO):
         distribution_params[0][:, sl][:, :n],
         distribution_params[1][:, sl][:, :n],
       )
-      t_p = (t_params[0][:, :n], t_params[1][:, :n])
+      t_std = t_params[1][:, :n]
+      if getattr(slot, "match_student_std", False):
+        # Deterministic teacher (mean-only): use the student's std so KL becomes
+        # the precision-weighted mean-matching term (see TeacherSlot.match_student_std).
+        t_std = s_p[1].detach()
+      t_p = (t_params[0][:, :n], t_std)
       kl_pd = _gaussian_kl_per_dim(s_p, t_p)
       masked_sum = (kl_pd * routing_per_env.unsqueeze(-1)).sum()
       denom = (routing_per_env.sum() * kl_pd.shape[-1]).clamp_min(1.0)
