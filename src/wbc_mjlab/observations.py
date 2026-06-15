@@ -812,6 +812,61 @@ def sonic_tokenizer_observation(
   )
 
 
+# --------------------------------------------------------------------------- #
+# GR00T decoupled-WBC locomotion teacher observation (single 86-dim frame; use
+# with history_length=6, flatten_history_dim=True -> 516). The g1_gear_wbc MJCF's
+# 29 joints are in HANDOFF's canonical MuJoCo order, so no DOF remap is needed.
+# See rl/gr00t_loco_teacher.py. Validated against the reference walk policy.
+# --------------------------------------------------------------------------- #
+from wbc_mjlab.rl import gr00t_loco_teacher as _gr00t_loco  # noqa: E402
+
+_gr00t_loco_cache: dict[int, dict[str, torch.Tensor]] = {}
+
+
+def _gr00t_loco_consts(env: ManagerBasedRlEnv) -> dict[str, torch.Tensor]:
+  cached = _gr00t_loco_cache.get(id(env))
+  if cached is None:
+    default29 = torch.zeros(_gr00t_loco.NUM_JOINTS, device=env.device)
+    default29[: _gr00t_loco.NUM_ACTIONS] = torch.tensor(
+      _gr00t_loco.DEFAULT_LOWER_BODY_ANGLES, device=env.device
+    )
+    cached = {
+      "default29": default29,
+      "default_lower": default29[: _gr00t_loco.NUM_ACTIONS].clone(),
+      "cmd_scale": torch.tensor(_gr00t_loco.CMD_SCALE, device=env.device),
+    }
+    _gr00t_loco_cache[id(env)] = cached
+  return cached
+
+
+def gr00t_loco_observation(
+  env: ManagerBasedRlEnv,
+  command_name: str = "motion",
+  twist_command_name: str = "loco_uniform_cmd",
+  height_cmd: float = _gr00t_loco.DEFAULT_HEIGHT_CMD,
+) -> torch.Tensor:
+  """One GR00T decoupled-WBC obs frame (B, 86). Use history_length=6, flatten."""
+  robot = _get_robot(env, command_name)
+  c = _gr00t_loco_consts(env)
+  d = robot.data
+  cmd_vel = env_mdp.generated_commands(env, command_name=twist_command_name)[:, :3]
+  # last_action channel = the student's commanded lower-body joint target expressed
+  # as GR00T's raw action: (q_target - default_lower) / action_scale.
+  last_action = (d.joint_pos_target[:, : _gr00t_loco.NUM_ACTIONS] - c["default_lower"]) / _gr00t_loco.ACTION_SCALE
+  height = torch.full((env.num_envs,), float(height_cmd), device=env.device)
+  return _gr00t_loco.gr00t_loco_single_obs(
+    cmd_vel,
+    height,
+    d.root_link_ang_vel_b,
+    d.projected_gravity_b,
+    d.joint_pos,
+    d.joint_vel,
+    last_action,
+    default_pose_29=c["default29"],
+    cmd_scale=c["cmd_scale"],
+  )
+
+
 def critic_dr_dim() -> int:
   return 3 + 1 + 1 + 2 * NUM_G1_JOINTS + NUM_G1_JOINTS
 

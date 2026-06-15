@@ -937,6 +937,26 @@ def unitree_g1_hand_dual_teacher_flat_env_cfg(
 _LOCO_UNIFORM_CMD_NAME = "loco_uniform_cmd"
 
 
+def _gr00t_loco_obs_group() -> ObservationGroupCfg:
+  """Observation group for the GR00T decoupled-WBC loco teacher
+  (rl/gr00t_loco_teacher.Gr00tLocoTeacherActor): one 86-dim frame x 6 history,
+  flattened to 516 (per-frame blocks, oldest->newest) to match the Walk/Balance
+  ONNX. Reads the ``loco_uniform_cmd`` velocity command, so it is only added to
+  unicmd env variants. Inert unless the loco slot uses the GR00T walker."""
+  return ObservationGroupCfg(
+    terms={
+      "gr00t_loco_obs": ObservationTermCfg(
+        func=wbc_obs.gr00t_loco_observation,
+        params={"command_name": "motion", "twist_command_name": _LOCO_UNIFORM_CMD_NAME},
+      )
+    },
+    concatenate_terms=True,
+    enable_corruption=False,
+    history_length=6,  # = gr00t_loco_teacher.OBS_HISTORY_LEN
+    flatten_history_dim=True,
+  )
+
+
 def unitree_g1_hand_dual_teacher_flat_unicmd_env_cfg(
   play: bool = False,
 ) -> ManagerBasedRlEnvCfg:
@@ -1030,6 +1050,10 @@ def unitree_g1_hand_dual_teacher_flat_unicmd_env_cfg(
       **(rew["feet_air_time"].params or {}),
       "uniform_cmd_name": _LOCO_UNIFORM_CMD_NAME,
     }
+
+  # GR00T decoupled-WBC loco teacher obs (consumed by the loco slot only when
+  # loco_teacher_use_gr00t is set in the runner cfg; inert otherwise).
+  cfg.observations["gr00t_loco_obs"] = _gr00t_loco_obs_group()
 
   _set_wbc_default_num_envs(cfg, play=play)
   return cfg

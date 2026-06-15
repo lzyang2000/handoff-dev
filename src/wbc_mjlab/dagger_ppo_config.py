@@ -123,6 +123,11 @@ class WbcDaggerRunnerCfg(RslRlOnPolicyRunnerCfg):
   # ONNX walker with no std): the loco KL then uses the student's std. See
   # TeacherSlot.match_student_std.
   loco_teacher_match_student_std: bool = False
+  # Use the GR00T decoupled-WBC Walk/Balance ONNX as the loco teacher instead of
+  # the native checkpoint loco teacher. Self-loading (no HANDOFF ckpt) and
+  # deterministic, so it forces match_student_std and reads "gr00t_loco_obs".
+  loco_teacher_use_gr00t: bool = False
+  gr00t_repo_path: str | None = None
   amp_teacher_experiment_name: str | None = None
   amp_teacher_proj_name: str | None = None
   amp_teacher_checkpoint: str | int | None = None
@@ -239,7 +244,31 @@ class WbcDaggerRunnerCfg(RslRlOnPolicyRunnerCfg):
 
     # Loco slot — body-blend flat-specialist, slice [0:15], dagger_coef,
     # blended via ``blend_obs_group`` (typically ``"loco_blend"``).
-    if self.loco_teacher_experiment_name is not None:
+    if self.loco_teacher_use_gr00t:
+      # GR00T decoupled-WBC walker: self-loading ONNX, deterministic -> the loco
+      # KL uses the student's std (match_student_std). No HANDOFF checkpoint.
+      gr00t_actor_cfg: dict[str, Any] = {
+        "class_name": "wbc_mjlab.rl.gr00t_loco_teacher:Gr00tLocoTeacherActor",
+        "self_loading": True,
+      }
+      if self.gr00t_repo_path:
+        gr00t_actor_cfg["repo_path"] = self.gr00t_repo_path
+      synthesized.append(
+        WbcTeacherSlotCfg(
+          name="loco",
+          dim_slice=(0, alg.loco_num_actions),
+          kl_coef_init=alg.dagger_coef,
+          kl_coef_min=alg.dagger_coef_min,
+          body_blend_role="flat_specialist",
+          blend_obs_group=self.blend_obs_group,
+          match_student_std=True,
+          actor_cfg=gr00t_actor_cfg,
+          obs_groups={"actor": ("gr00t_loco_obs",)},
+          obs_set="actor",
+          output_dim=alg.loco_num_actions,
+        )
+      )
+    elif self.loco_teacher_experiment_name is not None:
       synthesized.append(
         WbcTeacherSlotCfg(
           name="loco",
