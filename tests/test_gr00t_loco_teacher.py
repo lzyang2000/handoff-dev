@@ -17,7 +17,7 @@ import torch
 
 from wbc_mjlab.rl import gr00t_loco_teacher as gl
 
-_POLICY = os.path.join(gl._DEFAULT_GR00T_REPO, gl._POLICY_SUBDIR, "GR00T-WholeBodyControl-Walk.onnx")
+_POLICY = os.path.join(gl._DEFAULT_POLICY_DIR, gl._WALK_ONNX)
 _HAS_ONNX = os.path.exists(_POLICY)
 
 MUJ = [

@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+import numpy as np
 import torch
 import torch.nn as nn
 
@@ -46,8 +47,12 @@ DEFAULT_LOWER_BODY_ANGLES = (
   0.0, 0.0, 0.0,                      # waist
 )
 
-_DEFAULT_GR00T_REPO = "/home/yangl/twist2/GR00T-WholeBodyControl"
+# Copied-in ONNX (repo-root relative; see third_party/gr00t_loco/README.md).
+_DEFAULT_POLICY_DIR = "third_party/gr00t_loco"
+# Fallback layout inside a full GR00T-WholeBodyControl checkout (repo_path override).
 _POLICY_SUBDIR = "decoupled_wbc/sim2mujoco/resources/robots/g1/policy"
+_WALK_ONNX = "GR00T-WholeBodyControl-Walk.onnx"
+_BALANCE_ONNX = "GR00T-WholeBodyControl-Balance.onnx"
 
 
 def gr00t_loco_single_obs(
@@ -101,7 +106,8 @@ class Gr00tLocoTeacherActor(nn.Module):
     handoff_joint_names: list[str],
     handoff_default: list[float],
     handoff_scale: list[float],
-    repo_path: str = _DEFAULT_GR00T_REPO,
+    policy_dir: str = _DEFAULT_POLICY_DIR,
+    repo_path: str | None = None,
     device: str | torch.device = "cuda",
     obs_key: str = "gr00t_loco_obs",
     placeholder_std: float = 1.0,
@@ -117,15 +123,26 @@ class Gr00tLocoTeacherActor(nn.Module):
     self.obs_set = obs_set
     self.output_dim = output_dim
     self._obs_key = obs_key
-    pol = os.path.join(repo_path, _POLICY_SUBDIR)
-    self._walk = ort.InferenceSession(
-      os.path.join(pol, "GR00T-WholeBodyControl-Walk.onnx"), providers=["CPUExecutionProvider"]
+
+    # ONNX dir: copied-in third_party/gr00t_loco by default, or a full GR00T
+    # checkout via the repo_path override.
+    pol = os.path.join(repo_path, _POLICY_SUBDIR) if repo_path else policy_dir
+    # Run on GPU when onnxruntime exposes the CUDA provider (onnxruntime-gpu);
+    # else CPU. forward() binds the GPU tensor directly when on CUDA.
+    self._cuda_dev = int(getattr(torch.device(device), "index", 0) or 0)
+    self._use_cuda = (
+      str(device).startswith("cuda") and "CUDAExecutionProvider" in ort.get_available_providers()
     )
-    self._balance = ort.InferenceSession(
-      os.path.join(pol, "GR00T-WholeBodyControl-Balance.onnx"), providers=["CPUExecutionProvider"]
+    providers = (
+      [("CUDAExecutionProvider", {"device_id": self._cuda_dev}), "CPUExecutionProvider"]
+      if self._use_cuda else ["CPUExecutionProvider"]
     )
+    self._walk = ort.InferenceSession(os.path.join(pol, _WALK_ONNX), providers=providers)
+    self._balance = ort.InferenceSession(os.path.join(pol, _BALANCE_ONNX), providers=providers)
     self._walk_in = self._walk.get_inputs()[0].name
     self._balance_in = self._balance.get_inputs()[0].name
+    self._walk_out = self._walk.get_outputs()[0].name
+    self._balance_out = self._balance.get_outputs()[0].name
 
     hd = torch.tensor(handoff_default, dtype=torch.float32)[:NUM_ACTIONS]
     hs = torch.tensor(handoff_scale, dtype=torch.float32)[:NUM_ACTIONS]
@@ -138,21 +155,38 @@ class Gr00tLocoTeacherActor(nn.Module):
     self.to(device)
     self.eval()
 
+  def _run_cuda(self, sess, in_name: str, out_name: str, obs_c: torch.Tensor) -> torch.Tensor:
+    """Zero-copy ONNX inference on the GPU via IOBinding (torch CUDA tensors)."""
+    B = obs_c.shape[0]
+    out = torch.empty((B, NUM_ACTIONS), device=obs_c.device, dtype=torch.float32).contiguous()
+    io = sess.io_binding()
+    io.bind_input(in_name, device_type="cuda", device_id=self._cuda_dev,
+                  element_type=np.float32, shape=tuple(obs_c.shape), buffer_ptr=obs_c.data_ptr())
+    io.bind_output(out_name, device_type="cuda", device_id=self._cuda_dev,
+                   element_type=np.float32, shape=(B, NUM_ACTIONS), buffer_ptr=out.data_ptr())
+    sess.run_with_iobinding(io)
+    return out
+
   @torch.no_grad()
   def forward(self, obs_td: Any, stochastic_output: bool = False) -> torch.Tensor:
     obs = obs_td[self._obs_key]                       # (B, 516)
     dev = self._handoff_scale_body.device
-    obs_np = obs.detach().to("cpu").float().numpy()
-    # Newest frame's command (last 86-block); recover ‖vel‖ for walk/balance gate.
-    newest = obs_np[:, (OBS_HISTORY_LEN - 1) * SINGLE_OBS_DIM:]
-    cmd_scaled = newest[:, 0:3]
-    speed = (cmd_scaled / self._cmd_scale.cpu().numpy()) ** 2
-    moving = speed.sum(-1) ** 0.5 > WALK_SWITCH_THRESHOLD
-    a_walk = self._walk.run(None, {self._walk_in: obs_np})[0]
-    a_bal = self._balance.run(None, {self._balance_in: obs_np})[0]
-    action = torch.from_numpy(
-      a_walk * moving[:, None] + a_bal * (~moving)[:, None]
-    ).to(dev).float()                                 # (B, 15) GR00T-raw
+    off = (OBS_HISTORY_LEN - 1) * SINGLE_OBS_DIM       # newest frame offset
+    if self._use_cuda:
+      obs_c = obs.to(dev).contiguous().float()
+      a_walk = self._run_cuda(self._walk, self._walk_in, self._walk_out, obs_c)
+      a_bal = self._run_cuda(self._balance, self._balance_in, self._balance_out, obs_c)
+      speed = torch.linalg.norm(obs_c[:, off:off + 3] / self._cmd_scale, dim=-1)
+      moving = (speed > WALK_SWITCH_THRESHOLD).float().unsqueeze(-1)
+      action = a_walk * moving + a_bal * (1.0 - moving)   # (B, 15) GR00T-raw
+    else:
+      obs_np = obs.detach().to("cpu").float().numpy()
+      cmd_scaled = obs_np[:, off:off + 3]
+      moving = (cmd_scaled / self._cmd_scale.cpu().numpy()) ** 2
+      moving = moving.sum(-1) ** 0.5 > WALK_SWITCH_THRESHOLD
+      a_walk = self._walk.run(None, {self._walk_in: obs_np})[0]
+      a_bal = self._balance.run(None, {self._balance_in: obs_np})[0]
+      action = torch.from_numpy(a_walk * moving[:, None] + a_bal * (~moving)[:, None]).to(dev).float()
 
     # GR00T joint target -> HANDOFF raw action (same 15-dof MuJoCo order).
     q_target = self._default_lower + ACTION_SCALE * action

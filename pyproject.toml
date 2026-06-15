@@ -35,6 +35,15 @@ sonic = [
   "einops",                    # transitive (vector_quantize_pytorch)
   "huggingface_hub",           # third_party/sonic_ckpt/download_checkpoint.py
 ]
+# GR00T decoupled-WBC loco teacher (rl/gr00t_loco_teacher). Runs the Walk/Balance
+# ONNX via onnxruntime. For GPU inference (recommended at scale) install
+# ``onnxruntime-gpu`` INSTEAD of ``onnxruntime`` (same module name, they conflict):
+# ``uv pip uninstall onnxruntime && uv pip install onnxruntime-gpu`` matching the
+# system CUDA. The wrapper auto-detects the CUDA provider and binds the obs tensor
+# on-device (IOBinding), else falls back to CPU.
+gr00t = [
+  "onnxruntime",
+]
 
 [project.entry-points."mjlab.tasks"]
 wbc_mjlab = "wbc_mjlab"
