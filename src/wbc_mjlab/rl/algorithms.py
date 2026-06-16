@@ -414,10 +414,10 @@ class DaggerPPO(PPO):
       "arm_kl": arm_kl_loss.item(),
     }
 
-    # ---- Pinned non-blend slots (e.g. AMP). ----
+    # ---- Non-blend, non-arm slots: pinned routing-gated (e.g. AMP) AND
+    # unpinned always-on (e.g. the SONIC whole-body teacher, expert_idx=None,
+    # routing defaults to ones). Body-blend / arm slots are handled above.
     for slot in self.slots_list:
-      if slot.expert_idx is None:
-        continue  # body-blend slots and arm slot are unpinned
       if slot.body_blend_role is not None:
         continue  # body-blend specialists already handled above
       if slot.is_arm_kl:

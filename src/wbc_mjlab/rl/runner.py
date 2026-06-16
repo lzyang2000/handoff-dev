@@ -846,10 +846,16 @@ class DaggerOnPolicyRunner(MjlabOnPolicyRunner):
             # Routing: prefer the slot's own routing key, else its blend
             # group (loco's blend factor), else zeros (unpinned + no blend).
             r_key = slot.routing_signal_key or slot.blend_obs_group
-            if r_key and r_key in obs.keys():
-              slot_routing[slot.name] = obs[r_key]
+            if r_key:
+              # Gated slot: use the routing signal if present, else off.
+              slot_routing[slot.name] = (
+                obs[r_key]
+                if r_key in obs.keys()
+                else torch.zeros(self.env.num_envs, 1, device=self.device)
+              )
             else:
-              slot_routing[slot.name] = torch.zeros(
+              # No gate -> always-on slot (e.g. the SONIC whole-body teacher).
+              slot_routing[slot.name] = torch.ones(
                 self.env.num_envs, 1, device=self.device
               )
 
